@@ -6,6 +6,9 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.errors import InvalidPassword
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.agent.config import AgentSettings
 from app.agent.providers import Turn
@@ -15,7 +18,7 @@ from app.analytics.schemas import DateRange
 from app.config import Settings
 from app.main import create_app
 from app.retail.database import retail_engine
-from app.textsql.execution import Executed, SqlExecutor
+from app.textsql.execution import SESSION_LIMITS, Executed, SqlExecutor
 from app.textsql.routing import wants_sql
 from app.textsql.validation import QueryRejected, validate
 from app.textsql.workflow import TextToSql
@@ -155,6 +158,19 @@ def test_sql_mode_stays_unavailable_without_the_dedicated_reader():
         assert client.post("/api/v1/ai/chat", json={"question": "Revenue in 2025", "sql": "SELECT 1"}).status_code == 422
 
 
+def test_executor_logs_sanitized_connection_failure(caplog):
+    class UnavailableEngine:
+        def begin(self):
+            raise OperationalError(None, None, InvalidPassword("password authentication failed: private connection details"))
+
+    executor = SqlExecutor(UnavailableEngine(), None, "reader", 20)
+    with pytest.raises(QueryRejected) as raised:
+        executor._execute(validate("SELECT SUM(revenue) AS revenue FROM retail_sales"))
+    assert raised.value.code == "sql_database"
+    assert "stage=connect category=authentication SQLSTATE=28P01" in caplog.text
+    assert "private connection details" not in caplog.text
+
+
 @pytest.mark.skipif(os.getenv("AI_SQL_RUN_DB_TESTS") != "1", reason="requires the provisioned SQL reader and retail view")
 def test_real_role_restriction_plan_cost_guard_and_safe_execution(monkeypatch):
     config = AgentSettings()
@@ -173,6 +189,22 @@ def test_real_role_restriction_plan_cost_guard_and_safe_execution(monkeypatch):
                 await executor.run(sql, {})
 
     try:
+        show_limits = text("""
+            SELECT current_setting('statement_timeout'), current_setting('transaction_timeout'),
+                   current_setting('lock_timeout'), current_setting('work_mem'),
+                   current_setting('jit'), current_setting('max_parallel_workers_per_gather'),
+                   current_setting('search_path'), current_setting('transaction_read_only')
+        """)
+        with engine.connect() as conn:
+            before = conn.execute(show_limits).one()
+            conn.rollback()
+            with conn.begin():
+                conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                conn.execute(SESSION_LIMITS)
+                assert tuple(conn.execute(show_limits).one()) == (
+                    "2500ms", "6500ms", "400ms", "2MB", "off", "0", "pg_catalog, pg_temp", "on"
+                )
+            assert conn.execute(show_limits).one() == before
         asyncio.run(run())
     finally:
         engine.dispose()

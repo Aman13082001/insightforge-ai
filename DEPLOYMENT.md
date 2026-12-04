@@ -70,6 +70,8 @@ The image uses one unprivileged Uvicorn worker and the pinned runtime requiremen
 
 The check tests three Vercel routes, exact-origin CORS, the Render process, Neon readiness, and reconciliation of a dashboard KPI with both analyst modes. It verifies zero hosted calls for the default and provider-reported usage for one explicitly AI-assisted SQL request. Open the deployed frontend in a browser and use the Overview, System health, and AI analyst pages to confirm the application loads and returns evidence. The URLs alone do not establish that the deployment works.
 
+If readiness and the dashboard work but verified analysis returns HTTP 503, compare the two Render environment values against the direct reader URL. Readiness uses `DATABASE_URL` for a fresh `SELECT 1` connection. Verified analysis uses `AI_DATABASE_URL` for a pooled connection, verifies the dedicated role, and runs a validated query inside a bounded read-only transaction. The Render log line beginning `Analytical database failed` shows the stage, error category, and PostgreSQL SQLSTATE where available. A line about the dedicated reader policy means the connection reached PostgreSQL but did not satisfy the privilege checks. The logs omit credentials, statements, and parameters.
+
 ## Free-tier capacity and behavior
 
 | Service | Limit or deployment setting |

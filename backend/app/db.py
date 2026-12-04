@@ -21,6 +21,10 @@ def connection_failure(error: psycopg.Error) -> str:
         return "tls_certificate"
     if error.sqlstate in {"28000", "28P01"} or "authentication failed" in message:
         return "authentication"
+    if error.sqlstate == "42501":
+        return "permission_denied"
+    if error.sqlstate == "42704":
+        return "unsupported_setting_or_missing_object"
     if "timeout expired" in message or "connection timed out" in message:
         return "connection_timeout"
     return "database_unavailable"
