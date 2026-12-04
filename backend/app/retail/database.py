@@ -1,12 +1,12 @@
-from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import URL, Engine, create_engine
 
 from app.config import Settings
+from app.db import connection_parameters
 
 
 def retail_engine(settings: Settings | None = None) -> Engine:
     settings = settings if settings is not None else Settings()
-    connection = conninfo_to_dict(settings.connection_info())
+    connection = connection_parameters(settings)
     connection.setdefault("connect_timeout", str(settings.db_connect_timeout))
     return create_engine(
         URL.create("postgresql+psycopg"),

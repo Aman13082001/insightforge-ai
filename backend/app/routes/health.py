@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request, Response, status
 from psycopg import Error
 from pydantic import BaseModel
 
-from app.db import check_database
+from app.db import check_database, connection_failure
 
 router = APIRouter(tags=["health"])
 logger = logging.getLogger(__name__)
@@ -31,8 +31,8 @@ def get_health(request: Request, response: Response) -> HealthResponse:
 
     try:
         check_database(request.app.state.settings)
-    except Error:
-        logger.debug("Database readiness check failed")
+    except Error as error:
+        logger.warning("Database readiness check failed (%s)", connection_failure(error))
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return HealthResponse(status="unavailable")
 

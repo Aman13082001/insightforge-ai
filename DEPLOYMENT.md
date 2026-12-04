@@ -44,6 +44,8 @@ The command applies Alembic migrations, verifies the dedicated reader, and loads
 
 Build the direct reader URL with the same endpoint and database, username `insightforge_ai_reader`, and the reader password. Percent-encode reserved URL characters in the password. Use `sslmode=verify-full&sslrootcert=system` in its query string. The owner URL is used for migrations and seeding from your workstation. [Neon TLS configuration](https://neon.com/docs/connect/connect-securely)
 
+For a Neon URL with these TLS settings, the backend uses its pinned CA bundle for both readiness and analytics. This keeps full certificate and hostname verification consistent across libpq builds. Render logs show a sanitized failure category when `/api/v1/health` returns HTTP 503.
+
 ## 3. Deploy Render Free
 
 1. In Render select **New → Blueprint** and connect the repository. Review the resolved `render.yaml`, including **Free**, one service, the Oregon region, and `backend/Dockerfile.render`. Skip paid extras.
