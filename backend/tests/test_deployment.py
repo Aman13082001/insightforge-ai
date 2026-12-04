@@ -13,6 +13,7 @@ from app.agent.providers import CompatibleProvider, ProviderError
 from app.agent.quota import ProviderQuota
 from app.config import Settings
 from app.main import create_app
+from app.retail.database import retail_engine
 from app.textsql.execution import Executed, SqlExecutor
 from app.textsql.validation import validate
 from provision_neon import neon_connection
@@ -80,6 +81,51 @@ def test_verified_default_uses_no_provider_and_ai_sql_is_explicit(monkeypatch):
         assert assisted["kind"] == "answer" and len(hosted) == 1
         assert assisted["sql_result"]["rows"] == result["sql_result"]["rows"]
         assert any("hosted proposal was unavailable" in item for item in assisted["limitations"])
+
+
+@pytest.mark.parametrize("legacy_reader_url", [None, "postgresql://insightforge_ai_reader@stale.invalid/retail"])
+def test_public_verified_uses_the_dashboard_reader_configuration(monkeypatch, legacy_reader_url):
+    settings = production(db_pool_size=3, db_max_overflow=0, db_connect_timeout=5)
+    reader_settings = []
+
+    def build_reader(config):
+        reader_settings.append(config)
+        return retail_engine(config)
+
+    async def execute(self, statement, filters, **options):
+        checked = validate(statement, row_limit=50, filters=filters, **options)
+        assert {"2025-10-01", "2025-12-31"}.issubset(checked.parameters.values())
+        return Executed(checked, [(Decimal("42.00"),)], False, 1)
+
+    monkeypatch.setattr("app.agent.runtime.retail_engine", build_reader)
+    monkeypatch.setattr(SqlExecutor, "run", execute)
+    agent = AgentSettings(_env_file=None, provider="disabled", default_mode="verified",
+                          sql_enabled=True, database_url=legacy_reader_url)
+    app = create_app(settings, agent)
+    with TestClient(app) as client:
+        assert reader_settings == [settings]
+        assert app.state.ai.reader is not app.state.analytics_engine
+        assert client.get("/api/v1/ai/status").json()["verified"]
+        response = client.post("/api/v1/ai/chat", json={"question": "What was total revenue in Q4 2025?"})
+        assert response.status_code == 200
+        assert response.json()["sql_result"]["rows"] == [["42.00"]]
+        assert response.json()["usage"]["provider_calls"] == 0
+
+
+def test_nonpublic_analyst_keeps_its_independent_reader_configuration(monkeypatch):
+    configured_reader = "postgresql://insightforge_ai_reader@reader.example/retail"
+    received = []
+
+    def build_reader(settings):
+        received.append(settings.connection_info())
+        return retail_engine(settings)
+
+    monkeypatch.setattr("app.agent.runtime.retail_engine", build_reader)
+    main = Settings(_env_file=None, app_env="production", database_url=READER)
+    agent = AgentSettings(_env_file=None, provider="disabled", sql_enabled=True, database_url=configured_reader)
+    with TestClient(create_app(main, agent)) as client:
+        assert received == [configured_reader]
+        assert client.get("/api/v1/ai/status").json()["verified"]
 
 
 def test_provider_backoff_prevents_new_upstream_requests():

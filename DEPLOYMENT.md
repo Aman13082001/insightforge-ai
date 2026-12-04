@@ -11,7 +11,7 @@ This deployment uses Vercel Hobby for the static React frontend, Render Free for
 | Vercel Hobby account | Import the repository as a Vite project |
 | Neon Free account and direct PostgreSQL 17+ owner URL | Run the local migration and seed command through its masked prompt |
 | Dedicated database reader password | Generate a random password of at least 20 characters. Supply it to the masked provisioner prompt and use it in the reader URL |
-| Direct Neon reader URL | Render secrets `DATABASE_URL` and `AI_DATABASE_URL` |
+| Direct Neon reader URL | Render secret `DATABASE_URL` |
 | Existing Groq free-tier key | Render secret `AI_API_KEY` |
 | Public Render origin and public Vercel origin | Vercel `VITE_API_BASE_URL` and Render `CORS_ALLOWED_ORIGINS`, respectively |
 
@@ -49,11 +49,11 @@ For a Neon URL with these TLS settings, the backend uses its pinned CA bundle fo
 ## 3. Deploy Render Free
 
 1. In Render select **New → Blueprint** and connect the repository. Review the resolved `render.yaml`, including **Free**, one service, the Oregon region, and `backend/Dockerfile.render`. Skip paid extras.
-2. Set `DATABASE_URL` and `AI_DATABASE_URL` to the direct reader URL. Set `AI_API_KEY` to the existing Groq key. Use `[]` for `CORS_ALLOWED_ORIGINS` until Vercel assigns the domain.
+2. Set `DATABASE_URL` to the direct reader URL. Set `AI_API_KEY` to the existing Groq key. Use `[]` for `CORS_ALLOWED_ORIGINS` until Vercel assigns the domain.
 3. Apply the Blueprint and copy the generated `https://…onrender.com` origin after the first build. Open `/api/v1/live` for process liveness and `/api/v1/health` for PostgreSQL readiness. Render redirects HTTP to HTTPS automatically.
 4. For subsequent releases, select **Manual Deploy** in Render after verifying the new commit. The Blueprint disables automatic deployment.
 
-The image uses one unprivileged Uvicorn worker and the pinned runtime requirements. Public production checks that both supplied database URLs name the dedicated reader. Migrations, offline evaluation code, private seed metadata, and test tooling stay outside the image. The liveness probe has no database dependency, so a Neon cold start or outage does not restart the web service. [Render Blueprint](https://render.com/docs/blueprint-spec) · [Managed HTTPS](https://render.com/docs/tls)
+The image uses one unprivileged Uvicorn worker and the pinned runtime requirements. Public production checks that `DATABASE_URL` names the dedicated reader. Dashboard and analyst use this same connection configuration with separate pools. Deployments outside public production can configure an independent `AI_DATABASE_URL`. Migrations, offline evaluation code, private seed metadata, and test tooling stay outside the image. The liveness probe has no database dependency, so a Neon cold start or outage does not restart the web service. [Render Blueprint](https://render.com/docs/blueprint-spec) · [Managed HTTPS](https://render.com/docs/tls)
 
 ## 4. Deploy Vercel Hobby and enable CORS
 
@@ -70,7 +70,7 @@ The image uses one unprivileged Uvicorn worker and the pinned runtime requiremen
 
 The check tests three Vercel routes, exact-origin CORS, the Render process, Neon readiness, and reconciliation of a dashboard KPI with both analyst modes. It verifies zero hosted calls for the default and provider-reported usage for one explicitly AI-assisted SQL request. Open the deployed frontend in a browser and use the Overview, System health, and AI analyst pages to confirm the application loads and returns evidence. The URLs alone do not establish that the deployment works.
 
-If readiness and the dashboard work but verified analysis returns HTTP 503, compare the two Render environment values against the direct reader URL. Readiness uses `DATABASE_URL` for a fresh `SELECT 1` connection. Verified analysis uses `AI_DATABASE_URL` for a pooled connection, verifies the dedicated role, and runs a validated query inside a bounded read-only transaction. The Render log line beginning `Analytical database failed` shows the stage, error category, and PostgreSQL SQLSTATE where available. A line about the dedicated reader policy means the connection reached PostgreSQL but did not satisfy the privilege checks. The logs omit credentials, statements, and parameters.
+If readiness and the dashboard work but verified analysis returns HTTP 503, check the Render logs after reproducing the query. Readiness uses `DATABASE_URL` for a fresh `SELECT 1` connection. Verified analysis uses the same connection configuration in public production, verifies the dedicated role, and runs a validated query inside a bounded read-only transaction. The log line beginning `Analytical database failed` shows the stage, error category, and PostgreSQL SQLSTATE where available. A line about the dedicated reader policy means the connection reached PostgreSQL but did not satisfy the privilege checks. The logs omit credentials, statements, and parameters.
 
 ## Free-tier capacity and behavior
 

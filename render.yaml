@@ -64,8 +64,6 @@ services:
         value: "100000"
       - key: DATABASE_URL
         sync: false
-      - key: AI_DATABASE_URL
-        sync: false
       - key: AI_API_KEY
         sync: false
       - key: CORS_ALLOWED_ORIGINS

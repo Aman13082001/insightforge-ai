@@ -69,16 +69,17 @@ class AgentRuntime:
         public_production = settings and settings.public_demo and settings.app_env == "production"
         if public_production and conninfo_to_dict(settings.connection_info()).get("user") != config.sql_reader_role:
             raise ValueError("Public production DATABASE_URL must use the dedicated PostgreSQL reader.")
-        if config.provider == "disabled" and not (config.sql_enabled and config.database_url):
+        if config.provider == "disabled" and not (config.sql_enabled and (public_production or config.database_url)):
             return
 
-        if config.database_url:
+        if public_production:
+            # Both public analysis surfaces use the provisioned reader and the same dataset.
+            self.reader = retail_engine(settings)
+        elif config.database_url:
             try:
                 pool = ({"db_pool_size": settings.db_pool_size, "db_max_overflow": settings.db_max_overflow,
                          "db_connect_timeout": settings.db_connect_timeout} if settings else {})
                 reader_settings = Settings(database_url=config.database_url, _env_file=None, **pool)
-                if public_production and conninfo_to_dict(reader_settings.connection_info()).get("user") != config.sql_reader_role:
-                    raise ValueError("Public production AI_DATABASE_URL must use the dedicated PostgreSQL reader.")
                 self.reader = retail_engine(reader_settings)
             except ValidationError:
                 self.status.state = "misconfigured"
