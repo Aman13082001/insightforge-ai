@@ -5,6 +5,7 @@ import os
 from getpass import getpass
 from pathlib import Path
 
+import certifi
 from alembic import command
 from alembic.config import Config
 from psycopg import Error, sql
@@ -27,7 +28,7 @@ def neon_connection(value: str) -> dict[str, str]:
     host = parameters.get("host", "")
     if not host.endswith(".neon.tech") or "-pooler" in host.split(".")[0] or "," in host or "hostaddr" in parameters:
         raise ValueError("Use the direct Neon project endpoint with connection pooling disabled.")
-    return parameters | {"sslmode": "verify-full", "sslrootcert": "system", "connect_timeout": "10"}
+    return parameters | {"sslmode": "verify-full", "sslrootcert": certifi.where(), "connect_timeout": "10"}
 
 
 def bootstrap(owner: dict[str, str], password: str, role: str = READER) -> dict:

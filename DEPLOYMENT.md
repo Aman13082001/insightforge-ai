@@ -40,7 +40,7 @@ The initial staged audit applies once the source is staged. Check that `.env`, `
 .\.venv\Scripts\python.exe backend\provision_neon.py
 ```
 
-The command applies Alembic migrations, verifies the dedicated reader, and loads the default synthetic dataset. It prints row counts and validation results. Rerunning with the same reader password verifies the identical seed and returns `already_loaded`. The loader refuses to replace a different dataset. The reader is created through SQL with specific view and column grants. Neon’s console-created roles receive administrative privileges. [Neon role management](https://neon.com/docs/manage/roles)
+The command applies Alembic migrations, verifies the dedicated reader, and loads the default synthetic dataset. It uses the bundled CA certificates to verify the Neon hostname, including when the Windows PostgreSQL client cannot load the system trust store. The command prints row counts and validation results. Rerunning with the same reader password verifies the identical seed and returns `already_loaded`. The loader refuses to replace a different dataset. The reader is created through SQL with specific view and column grants. Neon’s console-created roles receive administrative privileges. [Neon role management](https://neon.com/docs/manage/roles)
 
 Build the direct reader URL with the same endpoint and database, username `insightforge_ai_reader`, and the reader password. Percent-encode reserved URL characters in the password. Use `sslmode=verify-full&sslrootcert=system` in its query string. The owner URL is used for migrations and seeding from your workstation. [Neon TLS configuration](https://neon.com/docs/connect/connect-securely)
 

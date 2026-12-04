@@ -1,6 +1,7 @@
 import asyncio
 from decimal import Decimal
 
+import certifi
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
@@ -119,6 +120,6 @@ def test_provider_rolling_minute_and_day_budgets(monkeypatch):
 
 def test_neon_provisioning_requires_a_direct_verified_connection():
     values = neon_connection("postgresql://owner@ep-demo.us-east-2.aws.neon.tech/retail?sslmode=require")
-    assert values["sslmode"] == "verify-full" and values["sslrootcert"] == "system"
+    assert values["sslmode"] == "verify-full" and values["sslrootcert"] == certifi.where()
     with pytest.raises(ValueError, match="direct Neon project"):
         neon_connection("postgresql://owner@ep-demo-pooler.us-east-2.aws.neon.tech/retail")
