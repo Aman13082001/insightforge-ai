@@ -1,0 +1,13 @@
+**
+!requirements-runtime.txt
+!app/
+!app/**
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+app/agent/evaluation.py
+app/retail/config.py
+app/retail/finance.py
+app/retail/generator.py
+app/retail/pipeline.py
+app/retail/validation.py

@@ -1,0 +1,7 @@
+{
+  "method": "Bidirectional EXCEPT ALL between the independent base-table reference multiset and the retail view",
+  "reference_lines": 106560,
+  "view_lines": 106560,
+  "reference_only": 0,
+  "view_only": 0
+}

@@ -1,0 +1,8 @@
+fastapi==0.165.1
+httpx2==2.17.2
+psycopg[binary]==3.3.9
+pydantic==2.14.4
+pydantic-settings==2.16.4
+SQLAlchemy==2.0.58
+sqlglot==30.36.0
+uvicorn==0.55.0

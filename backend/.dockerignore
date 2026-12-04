@@ -1,0 +1,9 @@
+.env
+.env.*
+.venv
+**/__pycache__
+.pytest_cache
+.retail-private
+tests
+pytest.ini
+requirements-dev.txt

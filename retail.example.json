@@ -1,0 +1,45 @@
+{
+  "seed": 202601,
+  "customers": 5000,
+  "products": 500,
+  "orders": 50000,
+  "start_date": "2024-01-01",
+  "months": 24,
+  "scenarios": {
+    "regional_decline": {
+      "enabled": true,
+      "region": "West",
+      "window": {"first": 21, "last": 24},
+      "order_weight_multiplier": "0.46"
+    },
+    "discount_decline": {
+      "enabled": true,
+      "category": "Home & Kitchen",
+      "window": {"first": 15, "last": 18},
+      "additional_discount": "0.24"
+    },
+    "demand_fluctuation": {
+      "enabled": true,
+      "category": "Electronics",
+      "sku_count": 14,
+      "surge": {"first": 7, "last": 9},
+      "slowdown": {"first": 10, "last": 12},
+      "surge_multiplier": "2.60",
+      "slowdown_multiplier": "0.38"
+    },
+    "product_lifecycle": {
+      "enabled": true,
+      "new_fraction": "0.10",
+      "discontinued_fraction": "0.08",
+      "launch": {"first": 13, "last": 17},
+      "discontinue": {"first": 18, "last": 22}
+    },
+    "growth_with_profit_decline": {
+      "enabled": true,
+      "region": "South",
+      "window": {"first": 21, "last": 24},
+      "order_weight_multiplier": "1.52",
+      "unit_cost_multiplier": "1.52"
+    }
+  }
+}

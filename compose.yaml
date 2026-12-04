@@ -1,0 +1,86 @@
+name: insightforge
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-[]}
+      PUBLIC_DEMO: ${PUBLIC_DEMO:-false}
+      DEMO_ANALYTICS_REQUESTS_PER_MINUTE: ${DEMO_ANALYTICS_REQUESTS_PER_MINUTE:-120}
+      DEMO_ANALYTICS_MAX_CONCURRENT: ${DEMO_ANALYTICS_MAX_CONCURRENT:-6}
+      DEMO_CHAT_REQUESTS_PER_MINUTE: ${DEMO_CHAT_REQUESTS_PER_MINUTE:-20}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
+      AI_PROVIDER: ${AI_PROVIDER:-disabled}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_ENDPOINT: ${AI_ENDPOINT:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_DATABASE_URL: ${AI_DATABASE_URL:-}
+      AI_TOKEN_PARAMETER: ${AI_TOKEN_PARAMETER:-max_tokens}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-45}
+      AI_PROVIDER_TIMEOUT_SECONDS: ${AI_PROVIDER_TIMEOUT_SECONDS:-20}
+      AI_TOOL_TIMEOUT_SECONDS: ${AI_TOOL_TIMEOUT_SECONDS:-8}
+      AI_MAX_TOOL_CALLS: ${AI_MAX_TOOL_CALLS:-6}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-40000}
+      AI_REQUESTS_PER_MINUTE: ${AI_REQUESTS_PER_MINUTE:-12}
+      AI_MAX_CONCURRENT: ${AI_MAX_CONCURRENT:-4}
+      AI_SQL_ENABLED: ${AI_SQL_ENABLED:-false}
+      AI_SQL_READER_ROLE: ${AI_SQL_READER_ROLE:-insightforge_ai_reader}
+      AI_SQL_ROW_LIMIT: ${AI_SQL_ROW_LIMIT:-50}
+      AI_DEFAULT_MODE: ${AI_DEFAULT_MODE:-auto}
+      AI_PROVIDER_QUOTA_ENABLED: ${AI_PROVIDER_QUOTA_ENABLED:-false}
+      AI_PROVIDER_RPM: ${AI_PROVIDER_RPM:-20}
+      AI_PROVIDER_RPD: ${AI_PROVIDER_RPD:-400}
+      AI_PROVIDER_TPM: ${AI_PROVIDER_TPM:-6000}
+      AI_PROVIDER_TPD: ${AI_PROVIDER_TPD:-100000}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=7).close()"]
+      interval: 10s
+      timeout: 8s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_started
+        restart: true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres_data:

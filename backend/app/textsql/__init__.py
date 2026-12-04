@@ -1,0 +1,1 @@
+"""Validated retail analytical SQL."""
