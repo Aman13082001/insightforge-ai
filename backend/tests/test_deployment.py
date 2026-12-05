@@ -164,6 +164,22 @@ def test_provider_rolling_minute_and_day_budgets(monkeypatch):
     assert quota.reserve(40)[1] == 0
 
 
+def test_provider_releases_unused_token_reservation_and_retains_the_request():
+    async def check():
+        config = AgentSettings(_env_file=None, provider="groq", model="openai/gpt-oss-20b", api_key="testing",
+                               provider_quota_enabled=True)
+        response = {"choices": [{"message": {"content": "{}"}}], "usage": {"prompt_tokens": 80, "completion_tokens": 5}}
+        provider = CompatibleProvider(config, httpx2.MockTransport(lambda _: httpx2.Response(200, json=response)))
+        try:
+            await provider.select([{"role":"user","content":"A compact request"}], {}, 640)
+            for _, _, _, entries in provider.quota.windows:
+                assert len(entries) == 1 and entries[0].tokens == 85
+        finally:
+            await provider.close()
+
+    asyncio.run(check())
+
+
 def test_neon_provisioning_requires_a_direct_verified_connection():
     values = neon_connection("postgresql://owner@ep-demo.us-east-2.aws.neon.tech/retail?sslmode=require")
     assert values["sslmode"] == "verify-full" and values["sslrootcert"] == certifi.where()

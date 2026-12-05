@@ -4,6 +4,8 @@ DIMENSIONS = ("order_date", "region", "segment", "sku", "category")
 KEYS = ("order_id", "customer_id", "product_id")
 MEASURES = ("quantity", "unit_price", "discount_rate", "unit_cost", "revenue", "cost", "gross_profit")
 COLUMNS = frozenset((*DIMENSIONS, *KEYS, *MEASURES))
+# SKU uniquely identifies a product in the retail catalog and is safe to return.
+PRODUCT_DIMENSION = "sku"
 
 CATALOG_PROMPT = (
     "public.retail_sales is one row per completed order line (USD). "

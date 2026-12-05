@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 
 import httpx2
 import pytest
@@ -12,6 +13,7 @@ from app.agent.providers import CompatibleProvider, ProviderError, ToolCall, Tur
 from app.agent.runner import Agent, AgentError, include_comparison_context, verify
 from app.agent.schemas import AnswerPlan, ChatRequest, DataContext, EvidenceRecord
 from app.agent.tools import REGISTRY, validate_call
+from app.config import Settings
 from app.main import create_app
 from app.routes.agent import AgentStream
 
@@ -66,6 +68,35 @@ def test_comparison_claim_adds_both_period_values_from_the_same_evidence():
     plan = AnswerPlan(kind="answer", claims=[{"evidence_id": "E1", "key": "revenue_change", "value": "20.10"}])
     claims = include_comparison_context(verify(plan, evidence), evidence)
     assert {claim.key: claim.value for claim in claims} == {key: exact(value) for key, value in record.numerical_evidence.items()}
+
+
+def test_driver_question_with_one_period_requests_the_missing_baseline():
+    answer = asyncio.run(Agent(settings(provider="disabled"), ScriptedProvider(), ContextExecutor()).run(
+        ChatRequest(question="Why did gross profit decline in 2025?", query_mode="verified")))
+    assert answer.kind == "clarification" and "baseline" in answer.executive_summary
+
+
+@pytest.mark.skipif(os.getenv("AI_SQL_RUN_DB_TESTS") != "1", reason="requires the provisioned retail reader")
+def test_driver_routing_checks_real_comparison_premises_in_verified_mode():
+    reader = AgentSettings().database_url
+    config = settings(provider="disabled", sql_enabled=True, database_url=reader, default_mode="verified")
+    main = Settings(_env_file=None, database_url=reader)
+    with TestClient(create_app(main, config)) as client:
+        responses = [client.post("/api/v1/ai/chat", json={"question":
+            f"Why did gross profit {direction} in 2025 compared to 2024 despite increasing revenue?",
+            "query_mode": "verified"}) for direction in ("decrease", "increase")]
+    assert all(response.status_code == 200 for response in responses)
+    lower, higher = [response.json() for response in responses]
+    for answer in (lower, higher):
+        assert answer["kind"] == "answer" and answer["usage"]["provider_calls"] == 0
+        comparison = next(item for item in answer["evidence"] if item["metric_name"] == "retail_kpi_comparison")
+        assert comparison["periods"]["current"]["start_date"] == "2025-01-01"
+        assert comparison["periods"]["previous"]["start_date"] == "2024-01-01"
+        values = {claim["key"]: exact(claim["value"]) for claim in answer["metrics"]}
+        assert values["gross_profit_change"] == values["revenue_change"] - values["total_cost_change"]
+        matches = values["revenue_change"] > 0 and (values["gross_profit_change"] < 0 if answer is lower else values["gross_profit_change"] > 0)
+        assert ("differs from the premise" in answer["executive_summary"]) is not matches
+        assert any(item["metric_name"] == "gross_profit_change" for item in answer["evidence"]) is matches
 
 
 @pytest.mark.parametrize("name,arguments", [

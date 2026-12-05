@@ -14,10 +14,11 @@ from app.agent.evidence import Observation, exact, label, project, units
 from app.agent.providers import Provider, ProviderError
 from app.agent.schemas import AnswerPlan, ChatAnswer, ChatRequest, EvidenceRecord, RunUsage, ToolProgress, VerifiedClaim
 from app.agent.scope import action_for, calendar_context
-from app.agent.tools import REGISTRY, ToolExecutor, provider_tools, unique_object, validate_call
+from app.agent.tools import REGISTRY, InvestigationArgs, ToolExecutor, provider_tools, unique_object, validate_call
 from app.analytics.calculations import METRICS
 from app.analytics.trends import TrendLimitError
-from app.textsql.routing import wants_sql
+from app.textsql.intent import DRIVER_REQUEST, Uncertain, driver_request
+from app.textsql.routing import NON_ANALYTICAL, wants_sql
 
 logger = logging.getLogger(__name__)
 SYSTEM = """You select tools for a read-only synthetic retail analyst. The next message contains JSON with the user's
@@ -95,7 +96,7 @@ def selection_prompt(question: str, observations: list[Observation], *, allow_mo
     properties = {
         "kind": {"enum": kinds},
         "clarification": {"enum": [None, *CLARIFY]},
-        "facts": {"type": "array", "items": {"enum": list(options) or ["none"]}, "maxItems": 6},
+        "facts": {"type": "array", "items": {"type": "string", "pattern": "^F[1-9][0-9]?$"}, "maxItems": 6},
         "followups": {"type": "array", "items": {"enum": list(FOLLOWUPS)}, "maxItems": 3},
     }
     schema = {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
@@ -242,6 +243,8 @@ class Agent:
         usage = RunUsage()
         try:
             async with asyncio.timeout(self.config.timeout_seconds):
+                if self.config.provider != "mock" and DRIVER_REQUEST.search(request.question):
+                    return await self._investigate(request, emit, start, usage)
                 if self.text_to_sql and wants_sql(request):
                     return await self.text_to_sql.run(request, emit, usage, start)
                 if request.query_mode == "sql":
@@ -256,6 +259,72 @@ class Agent:
             error = AgentError(failure.code, str(failure), failure.status, failure.retry_after)
         error.usage = usage
         raise error from None
+
+    async def _investigate(self, request, emit, start, usage):
+        if NON_ANALYTICAL.search(request.question):
+            return ChatAnswer(kind="unsupported", provider=self.config.provider, usage=usage,
+                              elapsed_ms=0, executive_summary="This request is outside the approved retail catalog.")
+        try:
+            metric, (current, previous), filters, premises = driver_request(request)
+            args = InvestigationArgs(current=current, previous=previous, filters=filters, metric=metric)
+        except Uncertain as reason:
+            return ChatAnswer(kind=reason.kind, provider=self.config.provider, usage=usage,
+                              elapsed_ms=round((perf_counter() - start) * 1000), executive_summary=str(reason))
+
+        started = ToolProgress(name="investigate_change", state="started")
+        emit(started)
+        usage.tool_attempts += 1
+        timestamp = perf_counter()
+        try:
+            async with asyncio.timeout(self.config.tool_timeout_seconds):
+                result = await self.executor.execute("investigate_change", args)
+        except (SQLAlchemyError, TrendLimitError, ArithmeticError) as error:
+            logger.warning("Driver investigation failed (%s)", type(error).__name__)
+            raise AgentError("investigation_unavailable", "I could not verify the comparison evidence.", 503) from None
+
+        observation = project(result, 1)
+        evidence = {item.id: item for item in observation.evidence}
+        comparison = next(item for item in evidence.values() if item.metric_name == "retail_kpi_comparison")
+        changes = comparison.numerical_evidence
+        checked = tuple(dict.fromkeys((metric, *premises, "revenue", "gross_profit")))
+        if any(changes.get(f"{name}_change") is None for name in checked):
+            return ChatAnswer(kind="abstained", provider=self.config.provider, usage=usage,
+                              elapsed_ms=round((perf_counter() - start) * 1000),
+                              executive_summary="The selected periods lack enough data to verify these changes.",
+                              evidence=[comparison])
+
+        mismatches = [name for name, direction in premises.items() if changes[f"{name}_change"] * direction <= 0]
+        facts = [(comparison, f"{name}_change") for name in checked]
+        if changes.get("total_cost_change") is not None:
+            facts.append((comparison, "total_cost_change"))
+        if result.decomposition and not mismatches:
+            bridge = next(item for item in evidence.values() if item.metric_name == f"{metric}_change")
+            components = result.decomposition.profit if metric == "gross_profit" else result.decomposition.revenue
+            effects = sorted(((key, value) for key, value in components.model_dump().items()
+                              if key != "rounding_residual" and value), key=lambda pair: -abs(pair[1]))
+            facts.extend((bridge, key) for key, _ in effects[:3])
+        plan = AnswerPlan(kind="answer", claims=[
+            {"evidence_id": record.id, "key": key, "value": format(exact(record.numerical_evidence[key]), "f")}
+            for record, key in facts
+        ])
+        claims = include_comparison_context(verify(plan, evidence), evidence)
+        usage.tool_calls += 1
+        completed = ToolProgress(name="investigate_change", state="completed", evidence_ids=list(dict.fromkeys(c.evidence_id for c in claims)),
+                                 elapsed_ms=round((perf_counter() - timestamp) * 1000))
+        emit(completed)
+        answer = build_answer(self.config, usage, plan, claims, [observation], [started, completed],
+                              round((perf_counter() - start) * 1000))
+        if mismatches:
+            answer.executive_summary = ("The observed change differs from the premise for "
+                                        + " and ".join(label(name).lower() for name in mismatches)
+                                        + ". " + answer.executive_summary)
+        elif result.decomposition:
+            effects = [claim for claim in claims if claim.evidence_id != comparison.id]
+            if effects:
+                answer.executive_summary += " Largest reconciliation effects were " + ", ".join(
+                    f"{claim.label.lower()} ({show_value(claim)}) [{claim.evidence_id}]" for claim in effects
+                ) + "."
+        return answer
 
     async def _run(self, request, emit, start, usage):
         user = request.model_dump(mode="json", exclude={"stream"}, exclude_none=True)
@@ -292,8 +361,8 @@ class Agent:
                         function = {**function, "parameters": {**parameters, "properties": fields}}
                     tools_for_request.append({**tool, "function": function})
                 initial_tools = tools_for_request
-            single_period = {"get_trends", "detect_anomalies"}
-            two_periods = {"investigate_change", "compare_periods", "get_breakdown"}
+            single_period = {"get_kpis", "get_breakdown", "get_trends", "detect_anomalies"}
+            two_periods = {"investigate_change", "compare_periods"}
             if context.get("current") and (intent in single_period or (context.get("previous") and intent in two_periods)):
                 initial_tools = [tool for tool in tools_for_request if tool["function"]["name"] == intent]
 
@@ -309,11 +378,12 @@ class Agent:
             if remaining < 64:
                 raise AgentError("token_budget", "The analysis reached its token budget. Try a shorter question or smaller scope.")
             usage.provider_calls += 1
+            output_limit = (384 if fact_prompt else 640) if compact_groq else 1024
             async with asyncio.timeout(self.config.provider_timeout_seconds):
                 if fact_prompt:
-                    turn = await self.provider.select(*fact_prompt[:2], min(1024, remaining))
+                    turn = await self.provider.select(*fact_prompt[:2], min(output_limit, remaining))
                 else:
-                    turn = await self.provider.next(messages, tools, min(1024, remaining))
+                    turn = await self.provider.next(messages, tools, min(output_limit, remaining))
             estimated_output = estimate_tokens([turn.content, [(call.name, call.arguments) for call in turn.calls]])
             usage.budget_tokens += (turn.input_tokens if turn.input_tokens is not None else input_estimate)
             usage.budget_tokens += (turn.output_tokens if turn.output_tokens is not None else estimated_output)

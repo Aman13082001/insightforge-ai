@@ -65,6 +65,8 @@ class VerifiedTextToSql(TextToSql):
             intent = interpret(request)
         except Uncertain as reason:
             return self.terminal(reason.kind, str(reason), usage, events, started)
+        if intent.top and intent.top > self.config.sql_row_limit:
+            return self.terminal('clarification', f'Request no more than {self.config.sql_row_limit} ranked rows.', usage, events, started)
         compiled = compile_intent(intent)
         proposal = None
         proposal_available = self.provider is not None
@@ -96,7 +98,8 @@ class VerifiedTextToSql(TextToSql):
             answer.limitations.append('The hosted proposal was unavailable. This result uses the verified calculation.')
         observations = [compiled.method]
         if intent.top:
-            observations.append(f'Ranked in descending order by {intent.metrics[0].replace("_", " ")} within the selected scope.')
+            direction = 'descending' if intent.descending else 'ascending'
+            observations.append(f'Ranked in {direction} order by {intent.rank_by.replace("_", " ")} within the selected scope.')
         answer.semantic_verification = SemanticVerification(
             proposal='matched' if proof.proposed_match else 'corrected' if proposal_available else 'unavailable',
             metrics=list(intent.metrics), dimensions=list(intent.groups), filters=intent.filters, observations=observations,

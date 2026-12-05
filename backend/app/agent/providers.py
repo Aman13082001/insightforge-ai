@@ -97,7 +97,8 @@ class CompatibleProvider:
                     contents.extend(chunk)
             turn = parse_response(json.loads(contents))
             if reservation is not None and turn.input_tokens is not None and turn.output_tokens is not None:
-                reservation.tokens = max(reservation.tokens, turn.input_tokens + turn.output_tokens)
+                # Keep the conservative reservation for in-flight or unreported turns.
+                reservation.tokens = max(1, turn.input_tokens + turn.output_tokens)
             return turn
         except httpx2.TimeoutException:
             raise TimeoutError("The provider timed out.") from None

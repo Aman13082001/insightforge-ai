@@ -49,6 +49,12 @@ def reconcile(intent: Intent, proof: Proof, result):
                     raise QueryRejected('semantic_type', 'The result contained a non-exact numeric type.')
                 if unit == 'count' and (value < 0 or Decimal(value) % 1 != 0):
                     raise QueryRejected('semantic_count', 'A count was negative or fractional.')
+    if intent.rank_by:
+        index = proof.compiled.columns.index(intent.rank_by)
+        values = [row[index] for row in result.rows]
+        present = [value for value in values if value is not None]
+        if values != sorted(present, reverse=intent.descending) + [None] * (len(values) - len(present)):
+            raise QueryRejected('semantic_order', 'The result did not follow the verified ranking order.')
     if intent.kind == 'share':
         values = [Decimal(row[-1]) for row in result.rows if row[-1] is not None]
         if any(value < 0 or value > 100 for value in values):

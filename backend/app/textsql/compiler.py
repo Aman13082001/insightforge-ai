@@ -117,7 +117,10 @@ def compile_intent(intent: Intent) -> Compiled:
                        for metric in intent.metrics)
     order = ''
     if dimensions:
-        order = ' ORDER BY ' + (METRICS[intent.metrics[0]][0] + ' DESC, ' if intent.top is not None else '') + ', '.join(dimensions)
+        direction = 'DESC' if intent.descending else 'ASC'
+        order = ' ORDER BY ' + (f'{METRICS[intent.rank_by][0]} {direction} NULLS LAST, ' if intent.rank_by else '') + ', '.join(dimensions)
+        if intent.rank_by and 'sku' in intent.groups:
+            grouping += ', product_id'
     cap = f' LIMIT {intent.top}' if intent.top else ''
     return Compiled('SELECT ' + ', '.join(projections) + source + grouping + order + cap,
                     (*dimensions, *intent.metrics), (*(None for _ in dimensions), *(METRICS[name][1] for name in intent.metrics)),

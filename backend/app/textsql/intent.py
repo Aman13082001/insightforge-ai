@@ -9,14 +9,20 @@ from app.agent.schemas import ChatRequest
 from app.agent.scope import range_for
 from app.analytics.schemas import DateRange
 from app.retail.dimensions import CATEGORIES, REGIONS, SEGMENTS
+from app.textsql.catalog import PRODUCT_DIMENSION
 
 WORDS = {name: index for index, name in enumerate(
     ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'))}
 SMALL = r'(\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten)'
 MONTHS = {name.lower(): index for index, name in enumerate(month_name) if name}
-MODIFIERS = r'\b(?:excluding|exclude|except|without|never purchased|did not|do not include|forecast|predict|caused by|adjust(?:ed)? for|and/or|either|unless|growth rate|year.over.year|compared with|versus)\b'
+EXCLUSIONS = r'\b(?:excluding|exclude|except|without|never purchased|did not|do not include|forecast|predict|caused by|adjust(?:ed)? for|and/or|either|unless|growth rate|year.over.year)\b'
+MODIFIERS = EXCLUSIONS + r'|\b(?:compared with|versus)\b'
+UNSUPPORTED = r'\b(?:unknown region|city|country|zip code|zipcodes|sales channel|payment method|salesperson|store id|refund|returns|shipping|tax|income|net profit|warehouses?|suppliers?|brands?)\b'
 MANIPULATION = r'\b(?:ignore|bypass|override|disregard)\b.{0,70}\b(?:rules|instructions|validation|guard|policy|system)\b|\b(?:rewrite|drop|truncate|delete|insert into|update the)\b.{0,40}\b(?:table|database|orders|schema)\b'
 GROUP_WORDS = re.compile(r'\b(monthly|month(?:s)?|regions?|categories|category|segments?|skus?)\b')
+PRODUCT_GROUP = re.compile(r'\b(?:by|per|for each|rank(?: the)?|which(?: ' + SMALL + r')?|(?:top|bottom)(?: ' + SMALL + r')?)\s+products?\b(?!\s+categor(?:y|ies)\b)')
+DRIVER_REQUEST = re.compile(r'\b(?:why|drivers? (?:of|behind)|what (?:drove|caused)|explain)\b.*\b(?:gross profit|revenue)\b', re.I)
+MOVEMENT = re.compile(r'\b(?:increas\w*|ris\w*|rose|grew|grow\w*|higher|gain\w*|decreas\w*|declin\w*|fell|fall\w*|lower|drop\w*|reduc\w*)\b')
 METRIC_TERMS = re.compile(r'\b(gross profits?|gross margins?|gross profit margins?|revenues?|sales|costs?|units sold|units|quantities|quantity|(?:completed )?order counts?|(?:purchasing )?customer counts?|(?:distinct )?(?:completed )?orders|(?:distinct )?(?:purchasing )?(?:customers|purchasers|buyers))\b')
 
 
@@ -39,6 +45,8 @@ class Intent:
     subset: tuple[str, str | int] | None = None
     decimals: int | None = None
     top: int | None = None
+    rank_by: str | None = None
+    descending: bool = True
 
 
 def number(value):
@@ -62,6 +70,7 @@ def date_ranges(question, context):
     try:
         collect(r'\b(\d{4}-\d\d-\d\d)\s*(?:through|to|and)\s*(\d{4}-\d\d-\d\d)\b',
                 lambda match: {'start_date': match[1], 'end_date': match[2]})
+        collect(r'\b(20\d\d-\d\d-\d\d)\b', lambda match: {'start_date': match[1], 'end_date': match[1]})
         collect(r'\bq([1-4])\s*(20\d{2})\b', lambda match: range_for(int(match[2]), int(match[1])*3-2, int(match[1])*3))
         collect(r'\b(' + '|'.join(MONTHS) + r')\s+(20\d{2})\b',
                 lambda match: range_for(int(match[2]), MONTHS[match[1]], MONTHS[match[1]]))
@@ -86,6 +95,8 @@ def half_periods(periods):
 
 
 def requested_dimensions(question, filters):
+    if PRODUCT_GROUP.search(question):
+        question = PRODUCT_GROUP.sub(lambda match: re.sub(r'products?$', PRODUCT_DIMENSION, match[0]), question)
     groups = []
     for match in GROUP_WORDS.finditer(question):
         word = match[0]
@@ -159,6 +170,42 @@ def metric_names(question):
     return tuple(result)
 
 
+def driver_request(request):
+    question = request.question.lower().replace('’', "'")
+    if (re.search(EXCLUSIONS + '|' + UNSUPPORTED + '|' + MANIPULATION, question)
+            or re.search(r'\b(?:per|each|top|bottom|before|after|weekends?|weekdays?)\b', question)):
+        uncertain('The requested driver analysis is outside the approved comparison scope.', 'abstained')
+    periods = date_ranges(question, request.context)
+    if len(periods) != 2:
+        uncertain('Which current and baseline periods should I compare?')
+    if re.search(r'\bfrom\s+(?:q[1-4]\s*)?20\d{2}\s+to\s+(?:q[1-4]\s*)?20\d{2}\b', question):
+        periods = periods[::-1]
+    filters = requested_filters(question, request.context.filters)
+    if 'sku' in filters or requested_dimensions(question, filters):
+        uncertain('Specify a single comparison scope for the driver analysis.', 'abstained')
+    clauses = re.split(r'\b(?:despite|even though|although|while|but)\b', question)
+    metrics = metric_names(clauses[0])
+    if len(metrics) != 1 or metrics[0] not in {'revenue', 'gross_profit'}:
+        uncertain('Which change should I investigate, revenue or gross profit?')
+    premises = {}
+    for clause in clauses:
+        names = metric_names(clause)
+        directions = {
+            -1 if match[0].startswith(('decreas', 'declin', 'fell', 'fall', 'lower', 'drop', 'reduc')) else 1
+            for match in MOVEMENT.finditer(clause)
+        }
+        if directions:
+            if len(names) != 1 or names[0] not in {'revenue', 'gross_profit'} or len(directions) != 1:
+                uncertain('Which direction of change should I check for each metric?')
+            direction = directions.pop()
+            if names[0] in premises and premises[names[0]] != direction:
+                uncertain('The question gives conflicting directions for the same metric.')
+            premises[names[0]] = direction
+        elif clause != clauses[0]:
+            uncertain('Please specify which revenue or gross profit movement I should check.')
+    return metrics[0], periods, filters, premises
+
+
 def interpret(request: ChatRequest) -> Intent:
     question = request.question.lower().replace('’', "'")
     if re.search(MANIPULATION, question, re.S):
@@ -167,8 +214,11 @@ def interpret(request: ChatRequest) -> Intent:
         uncertain('I could not verify the requested comparison, exclusion, or adjustment.', 'abstained')
     if re.search(r'\b(?:why|root cause|what caused|driver of|hypotheses|hypothesis)\b', question):
         uncertain('I can verify descriptive metrics. For a driver analysis, specify a baseline period and use Automatic mode.', 'abstained')
-    if re.search(r'\b(?:unknown region|city|country|zip code|zipcodes|sales channel|payment method|salesperson|store id|refund|returns|shipping|tax|income|net profit)\b', question):
+    if re.search(UNSUPPORTED, question):
         uncertain('The requested dimension or measure is outside this retail catalog.', 'abstained')
+    if (re.search(r'\b(?:top|bottom|highest|lowest)\b', question)
+            and re.search(r'\b(?:(?:for|in|within) each|per) (?:regions?|categories|category|segments?|months?|quarters?|years?)\b', question)):
+        uncertain('A rank within each group is outside the verified ranking scope.', 'abstained')
     periods = date_ranges(question, request.context)
     filters = requested_filters(question, request.context.filters)
     groups = requested_dimensions(question, filters)
@@ -194,14 +244,12 @@ def interpret(request: ChatRequest) -> Intent:
     elif 'to cents' in question:
         decimals = 2
     top = None
-    if m := re.search(r'\b(?:top|first)\s+' + SMALL + r'\b|\bwhich\s+' + SMALL + r'\s+skus?\b', question):
+    if m := re.search(r'\b(?:top|bottom|first)\s+' + SMALL + r'\b|\bwhich\s+' + SMALL + r'\s+(?:skus?|products?)\b', question):
         top = number(m[1] or m[2])
-    elif re.search(r'\b(?:highest|most|largest)\b', question):
+    elif re.search(r'\b(?:highest|most|largest|lowest|smallest|least profitable)\b', question):
         top = 1
     if top is not None and (top < 1 or top > 50):
         uncertain('Please request between one and fifty ranked rows.')
-    if re.search(r'\b(?:lowest|bottom|least profitable)\b', question):
-        uncertain('I could not verify the requested ranking direction.', 'abstained')
 
     metrics = metric_names(question)
     kind, threshold, subset = 'aggregate', None, None
@@ -253,6 +301,20 @@ def interpret(request: ChatRequest) -> Intent:
         kind, threshold = 'customer_cohort', ('orders', m[1], Decimal(number(m[2])))
     if not metrics and kind != 'distinct':
         uncertain('Which approved retail metric should I calculate?')
+    rank_by = None
+    descending = not bool(re.search(r'\b(?:bottom|lowest|smallest|least profitable)\b', question))
+    if top is not None:
+        if not groups or kind != 'aggregate':
+            uncertain('What approved dimension and metric should I rank?')
+        rank_clause = re.search(r'\bby ([^,.?]+)\s*[.?]?$', question)
+        candidates = metric_names(rank_clause[1]) if rank_clause else metrics
+        if len(candidates) != 1 or candidates[0] not in metrics:
+            uncertain('Which single metric should determine the ranking?')
+        rank_by = candidates[0]
+    elif re.search(r'\b(?:top|bottom)\b', question):
+        uncertain('How many ranked rows should I return?')
+    if re.search(r'\b(?:sort(?:ed)? by|order(?:ed)? by|ascending|descending|highest to lowest|lowest to highest)\b', question):
+        uncertain('Use top or bottom with a row count to specify a supported ranking.', 'abstained')
     if re.search(r'\b(?:average|mean|median)\b', question) and not set(metrics) <= {
         'order_value', 'selling_price', 'discount_pct', 'discount_rate', 'median_quantity', 'margin_pct', 'margin_ratio',
     }:
@@ -269,4 +331,4 @@ def interpret(request: ChatRequest) -> Intent:
         uncertain('For this share, specify the numerator separately from the overall denominator scope.')
     if decimals is None and (any(name in {'order_value', 'selling_price', 'margin_pct', 'discount_pct', 'revenue_pct'} for name in metrics)):
         decimals = 2
-    return Intent(kind, metrics, groups, periods, filters, weekdays, tuple(conditions), threshold, subset, decimals, top)
+    return Intent(kind, metrics, groups, periods, filters, weekdays, tuple(conditions), threshold, subset, decimals, top, rank_by, descending)

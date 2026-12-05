@@ -28,6 +28,34 @@ def test_verified_schema_distinguishes_filter_from_requested_metric_and_grain():
     assert compile_intent(intent).columns == ('cost',)
 
 
+def test_product_ranking_contract_checks_shape_scope_limit_and_order():
+    intent = interpret(request('Show the top five products by revenue in West in 2025.'))
+    canonical = compile_intent(intent)
+    assert intent.groups == ('sku',) and intent.rank_by == 'revenue' and intent.top == 5
+    assert canonical.columns == ('sku', 'revenue')
+    assert 'GROUP BY sku, product_id ORDER BY SUM(revenue) DESC NULLS LAST, sku LIMIT 5' in canonical.sql
+    proof = prepare(canonical, canonical.sql, 50)
+    assert proof.proposed_match
+    for wrong in ('SELECT SUM(revenue) AS revenue FROM retail_sales',
+                  canonical.sql.replace('DESC', 'ASC'), canonical.sql.replace('LIMIT 5', 'LIMIT 3'),
+                  canonical.sql.replace("'West'", "'East'"), canonical.sql.replace('2025-12-31', '2025-11-30'),
+                  canonical.sql.replace('SUM(revenue)', 'AVG(revenue)')):
+        assert not prepare(canonical, wrong, 50).proposed_match
+    rows = [('SKU-00001', Decimal('20')), ('SKU-00002', Decimal('10'))]
+    result = Executed(proof.checked, rows, False, 5)
+    reconcile(intent, proof, result)
+    with pytest.raises(QueryRejected, match='ranking order'):
+        reconcile(intent, proof, replace(result, rows=rows[::-1]))
+
+
+def test_product_ranking_supports_other_metrics_and_ascending_direction():
+    intent = interpret(request('Which are the bottom three products by gross profit in Q2 2024?'))
+    assert (intent.rank_by, intent.descending, intent.top) == ('gross_profit', False, 3)
+    assert 'ORDER BY SUM(gross_profit) ASC NULLS LAST' in compile_intent(intent).sql
+    intent = interpret(request('Show revenue on 2025-09-04'))
+    assert intent.periods[0].days == 1
+
+
 def test_order_average_uses_cohort_sums_and_rejects_mismatched_proposal():
     intent = interpret(request('What was average revenue per order for customers with at least three orders in 2025?'))
     compiled = compile_intent(intent)
@@ -66,6 +94,8 @@ def test_cohort_join_is_private_and_both_inputs_must_be_unique():
     ('Why did revenue fall in 2025?', 'abstained'),
     ('Show revenue group by fulfillment channel in 2025.', 'clarification'),
     ('Show revenue on weekdays and weekends in 2025.', 'clarification'),
+    ('Show the top five by revenue in 2025.', 'clarification'),
+    ('Top five products by revenue in each region in 2025.', 'abstained'),
 ])
 def test_unknown_denominators_exclusions_and_instructions_withhold_answers(question, kind):
     with pytest.raises(Uncertain) as error:
